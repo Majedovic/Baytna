@@ -196,4 +196,163 @@ async function refresh(){
         button(s.name+" ("+count+")","card",()=>{
           current=s.id;
           $("heading").textContent=s.name;
-          $("home").h
+                    $("home").hidden=true;
+          $("inside").hidden=false;
+          refresh();
+          $("title").focus();
+        })
+      );
+    });
+
+    $("tasks").replaceChildren();
+
+    const list=data.tasks.filter(
+      t=>t.section===current
+    );
+
+    if(!list.length)
+      $("tasks").textContent="ما فيه طلبات حالياً";
+
+    list.forEach(t=>{
+      const row=document.createElement("div");
+      row.className="task";
+
+      const label=document.createElement("span");
+      label.textContent=t.title;
+      if(t.done) label.className="done";
+
+      row.append(
+        button(t.done?"✅":"⬜","",()=>{
+          change({action:"toggle",id:t.id});
+        }),
+        label,
+        button("حذف","delete",()=>{
+          if(confirm("حذف الطلب؟"))
+            change({action:"delete",id:t.id});
+        })
+      );
+      $("tasks").append(row);
+    });
+
+    $("status").textContent="تمت المزامنة ✓";
+  } catch(e){
+    $("status").textContent=e.message;
+  }
+}
+
+async function change(data){
+  try {
+    await api(data);
+    await refresh();
+    return true;
+  } catch(e){
+    $("status").textContent=e.message;
+    return false;
+  }
+}
+
+function back(){
+  current=null;
+  $("inside").hidden=true;
+  $("home").hidden=false;
+  refresh();
+}
+
+function newSection(){
+  const name=prompt("اسم القسم الجديد")?.trim();
+  if(name) change({action:"section",name});
+}
+
+$("taskForm").onsubmit=async e=>{
+  e.preventDefault();
+  const title=$("title").value.trim();
+  if(!title) return;
+  if(await change({
+    action:"add",section:current,title
+  })) $("title").value="";
+};
+
+refresh();
+setInterval(refresh,3000);
+</script>
+</body>
+</html>`;
+
+const key = process.env.HOME_KEY;
+
+if (!key) {
+  throw Error("حدد رمز الدخول في HOME_KEY");
+}
+
+http.createServer(async (req,res) => {
+  if(req.url === "/" && req.method === "GET"){
+    res.writeHead(200,{
+      "Content-Type":"text/html; charset=utf-8"
+    });
+    return res.end(html);
+  }
+
+  if(req.url !== "/api" || req.method !== "POST"){
+    res.writeHead(404);
+    return res.end();
+  }
+
+  if(req.headers["x-key"] !== key){
+    res.writeHead(403);
+    return res.end();
+  }
+
+  try {
+    let body="";
+    req.setEncoding("utf8");
+
+    for await(const chunk of req){
+      body+=chunk;
+      if(body.length>10000) throw Error();
+    }
+
+    const d=JSON.parse(body);
+
+    if(d.action==="section" &&
+       typeof d.name==="string" && d.name.trim()){
+      addSection.run(d.name.trim().slice(0,50));
+    }
+
+    if(d.action==="add" &&
+       typeof d.title==="string" && d.title.trim()){
+      db.prepare(
+        "INSERT INTO tasks(section,title) " +
+        "SELECT id,? FROM sections WHERE id=?"
+      ).run(d.title.trim().slice(0,200),d.section);
+    }
+
+    if(d.action==="toggle"){
+      db.prepare(
+        "UPDATE tasks SET done=1-done WHERE id=?"
+      ).run(d.id);
+    }
+
+    if(d.action==="delete"){
+      db.prepare(
+        "DELETE FROM tasks WHERE id=?"
+      ).run(d.id);
+    }
+
+    res.writeHead(200,{
+      "Content-Type":"application/json; charset=utf-8",
+      "Cache-Control":"no-store"
+    });
+
+    res.end(JSON.stringify({
+      sections:db.prepare(
+        "SELECT * FROM sections ORDER BY id"
+      ).all(),
+      tasks:db.prepare(
+        "SELECT * FROM tasks ORDER BY done,id DESC"
+      ).all()
+    }));
+  } catch {
+    res.writeHead(400);
+    res.end();
+  }
+}).listen(process.env.PORT || 3000);
